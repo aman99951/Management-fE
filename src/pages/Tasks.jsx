@@ -33,6 +33,7 @@ const statusConfig = {
 
 const statuses = ['pending', 'in_progress', 'completed']
 const TASK_PAGE_SIZE = 200
+const COLUMN_TASK_PAGE_SIZE = 100
 const INITIAL_VISIBLE_TASKS = 60
 const VISIBLE_TASKS_STEP = 50
 
@@ -47,10 +48,12 @@ export default function Tasks() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [allTasksLoaded, setAllTasksLoaded] = useState(false)
   const [totalTaskCount, setTotalTaskCount] = useState(0)
   const [nextTaskOffset, setNextTaskOffset] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [columnTaskCounts, setColumnTaskCounts] = useState({ pending: 0, in_progress: 0, completed: 0 })
+  const [loadingColumns, setLoadingColumns] = useState({})
+  const allTasksLoaded = tasks.length >= totalTaskCount
   const [visibleTaskCounts, setVisibleTaskCounts] = useState({
     pending: INITIAL_VISIBLE_TASKS,
     in_progress: INITIAL_VISIBLE_TASKS,
@@ -101,7 +104,6 @@ export default function Tasks() {
     let cancelled = false
     setLoading(tasks.length === 0)
     setLoadError('')
-    setAllTasksLoaded(false)
     setTotalTaskCount(0)
     setNextTaskOffset(0)
     api.getTasks({ limit: TASK_PAGE_SIZE, offset: 0, include_count: 1 })
@@ -114,7 +116,7 @@ export default function Tasks() {
         setTasks(firstPage.results.filter(isBoardTask))
         setTotalTaskCount(total)
         setNextTaskOffset(firstPage.results.length)
-        setAllTasksLoaded(firstPage.results.length >= total)
+        setColumnTaskCounts(firstPage.status_counts || { pending: 0, in_progress: 0, completed: 0 })
         setLoading(false)
       })
       .catch(error => {
@@ -142,11 +144,39 @@ export default function Tasks() {
       })
       const newOffset = nextTaskOffset + page.length
       setNextTaskOffset(newOffset)
-      setAllTasksLoaded(page.length < TASK_PAGE_SIZE || newOffset >= totalTaskCount)
     } catch (error) {
       setLoadError(error.message || 'Could not load more tasks.')
     } finally {
       setLoadingMore(false)
+    }
+  }
+
+  const loadMoreColumnTasks = async (statusKey) => {
+    if (loadingColumns[statusKey]) return
+    const loadedCount = tasks.filter(task => task.status === statusKey).length
+    const totalCount = columnTaskCounts[statusKey] || 0
+    if (loadedCount >= totalCount) return
+
+    setLoadingColumns(previous => ({ ...previous, [statusKey]: true }))
+    setLoadError('')
+    try {
+      const page = await api.getTasks({
+        status: statusKey,
+        limit: COLUMN_TASK_PAGE_SIZE,
+        offset: loadedCount,
+      })
+      if (!Array.isArray(page)) throw new Error('The task service returned an unexpected page format.')
+      setTasks(previous => {
+        const existingIds = new Set(previous.map(task => task.id))
+        return [...previous, ...page.filter(task => isBoardTask(task) && !existingIds.has(task.id))]
+      })
+      if (page.length === 0) {
+        setColumnTaskCounts(previous => ({ ...previous, [statusKey]: loadedCount }))
+      }
+    } catch (error) {
+      setLoadError(error.message || `Could not load more ${statusKey.replace('_', ' ')} tasks.`)
+    } finally {
+      setLoadingColumns(previous => ({ ...previous, [statusKey]: false }))
     }
   }
 
@@ -225,8 +255,16 @@ export default function Tasks() {
   }
 
   const updateStatus = async (id, status) => {
+    const previousStatus = tasks.find(task => task.id === id)?.status
     await api.updateTaskStatus(id, status)
     setTasks(prev => prev.map(t => t.id === id ? { ...t, status } : t))
+    if (previousStatus && previousStatus !== status) {
+      setColumnTaskCounts(previous => ({
+        ...previous,
+        [previousStatus]: Math.max(0, (previous[previousStatus] || 0) - 1),
+        [status]: (previous[status] || 0) + 1,
+      }))
+    }
   }
 
   const toggleExpand = async (task) => {
@@ -521,7 +559,9 @@ export default function Tasks() {
                   <div className="flex items-center gap-2">
                     <span className="text-[var(--color-text-muted)]">{config.icon}</span>
                     <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">{config.label}</h3>
-                    <span className="text-xs font-medium text-[var(--color-text-muted)] bg-[var(--color-badge-bg)] px-1.5 py-0.5 rounded-full">{columnTasks.length}</span>
+                    <span className="text-xs font-medium text-[var(--color-text-muted)] bg-[var(--color-badge-bg)] px-1.5 py-0.5 rounded-full">
+                      {allTasksLoaded ? columnTasks.length : `${columnTasks.length}/${columnTaskCounts[statusKey]}`}
+                    </span>
                   </div>
                 </div>
 
@@ -678,6 +718,17 @@ export default function Tasks() {
                       className="w-full rounded-lg border border-[var(--color-card-border)] bg-[var(--color-card-bg)] px-3 py-2 text-xs font-semibold text-[var(--color-text-secondary)] hover:border-[var(--color-primary-500)] hover:text-[var(--color-primary-500)] transition-colors"
                     >
                       Show {Math.min(VISIBLE_TASKS_STEP, columnTasks.length - visibleColumnTasks.length)} more ({columnTasks.length - visibleColumnTasks.length} remaining)
+                    </button>
+                  )}
+                  {columnTasks.length < (columnTaskCounts[statusKey] || 0) && (
+                    <button
+                      onClick={() => loadMoreColumnTasks(statusKey)}
+                      disabled={loadingColumns[statusKey]}
+                      className="w-full rounded-lg border border-[var(--color-primary-500)]/50 bg-[var(--color-card-bg)] px-3 py-2 text-xs font-semibold text-[var(--color-primary-500)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-badge-bg)] transition-colors disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {loadingColumns[statusKey]
+                        ? 'Loading tasks…'
+                        : `Load ${Math.min(COLUMN_TASK_PAGE_SIZE, columnTaskCounts[statusKey] - columnTasks.length)} more ${config.label} tasks`}
                     </button>
                   )}
                 </div>
