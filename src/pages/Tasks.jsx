@@ -426,7 +426,7 @@ export default function Tasks() {
       )}
       {hasActiveFilters && !allTasksLoaded && (
         <p className="text-xs text-[var(--color-text-muted)]">
-          Filters currently search the {tasks.length} loaded tasks. Load more to include older tasks.
+          Filters currently search the {tasks.length} loaded tasks. Use the button above to include older tasks.
         </p>
       )}
       <div className="bg-[var(--color-card-bg)] border border-[var(--color-card-border)] rounded-2xl p-3 sm:p-4 shadow-sm">
@@ -560,7 +560,9 @@ export default function Tasks() {
                     <span className="text-[var(--color-text-muted)]">{config.icon}</span>
                     <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">{config.label}</h3>
                     <span className="text-xs font-medium text-[var(--color-text-muted)] bg-[var(--color-badge-bg)] px-1.5 py-0.5 rounded-full">
-                      {allTasksLoaded ? columnTasks.length : `${columnTasks.length}/${columnTaskCounts[statusKey]}`}
+                      {hasActiveFilters
+                        ? `${columnTasks.length} shown`
+                        : allTasksLoaded ? columnTasks.length : `${columnTasks.length}/${columnTaskCounts[statusKey]}`}
                     </span>
                   </div>
                 </div>
@@ -571,8 +573,10 @@ export default function Tasks() {
                       <svg className="w-8 h-8 text-[var(--color-text-muted)] mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                       </svg>
-                      <p className="text-sm text-[var(--color-text-secondary)]">No tasks</p>
-                      <p className="text-xs text-[var(--color-text-muted)] mt-0.5">Drop tasks here</p>
+                      <p className="text-sm text-[var(--color-text-secondary)]">{hasActiveFilters ? 'No matching tasks' : 'No tasks'}</p>
+                      <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                        {hasActiveFilters ? 'Try changing or clearing the filters' : 'Drop tasks here'}
+                      </p>
                     </div>
                   ) : (
                     visibleColumnTasks.map(t => {
@@ -720,7 +724,7 @@ export default function Tasks() {
                       Show {Math.min(VISIBLE_TASKS_STEP, columnTasks.length - visibleColumnTasks.length)} more ({columnTasks.length - visibleColumnTasks.length} remaining)
                     </button>
                   )}
-                  {columnTasks.length < (columnTaskCounts[statusKey] || 0) && (
+                  {!hasActiveFilters && columnTasks.length < (columnTaskCounts[statusKey] || 0) && (
                     <button
                       onClick={() => loadMoreColumnTasks(statusKey)}
                       disabled={loadingColumns[statusKey]}
