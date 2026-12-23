@@ -107,16 +107,44 @@ export default function Tasks() {
     setTotalTaskCount(0)
     setNextTaskOffset(0)
     api.getTasks({ limit: TASK_PAGE_SIZE, offset: 0, include_count: 1 })
-      .then(firstPage => {
+      .then(async firstPage => {
         if (!firstPage || !Array.isArray(firstPage.results)) {
           throw new Error('The task service did not return a task page. Please retry.')
         }
         if (cancelled) return
         const total = Number(firstPage.count) || 0
-        setTasks(firstPage.results.filter(isBoardTask))
+        const initialTasks = firstPage.results.filter(isBoardTask)
+        const statusCounts = { pending: 0, in_progress: 0, completed: 0, ...(firstPage.status_counts || {}) }
+        const smallColumnsToPrefetch = statuses.filter(status => {
+          const count = Number(statusCounts[status]) || 0
+          const loaded = initialTasks.filter(task => task.status === status).length
+          return count > loaded && count <= COLUMN_TASK_PAGE_SIZE
+        })
+        const smallColumnPages = await Promise.allSettled(smallColumnsToPrefetch.map(status =>
+          api.getTasks({ status, limit: Number(statusCounts[status]), offset: 0 })
+        ))
+        if (cancelled) return
+
+        const mergedTasks = [...initialTasks]
+        const existingTaskIds = new Set(initialTasks.map(task => task.id))
+        smallColumnPages.forEach((result, index) => {
+          if (result.status !== 'fulfilled' || !Array.isArray(result.value)) return
+          const status = smallColumnsToPrefetch[index]
+          if (result.value.length === 0 && !initialTasks.some(task => task.status === status)) {
+            statusCounts[status] = 0
+          }
+          result.value.forEach(task => {
+            if (isBoardTask(task) && task.status === status && !existingTaskIds.has(task.id)) {
+              existingTaskIds.add(task.id)
+              mergedTasks.push(task)
+            }
+          })
+        })
+
+        setTasks(mergedTasks)
         setTotalTaskCount(total)
         setNextTaskOffset(firstPage.results.length)
-        setColumnTaskCounts(firstPage.status_counts || { pending: 0, in_progress: 0, completed: 0 })
+        setColumnTaskCounts(statusCounts)
         setLoading(false)
       })
       .catch(error => {
