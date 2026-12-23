@@ -33,39 +33,10 @@ const statusConfig = {
 
 const statuses = ['pending', 'in_progress', 'completed']
 const TASK_PAGE_SIZE = 200
-const TASK_PAGE_CONCURRENCY = 2
+const INITIAL_VISIBLE_TASKS = 60
+const VISIBLE_TASKS_STEP = 50
 
 const isBoardTask = task => task.source === 'ai' || task.source === 'manual' || task.source === 'fathom'
-
-async function loadAllTasks() {
-  const params = { limit: TASK_PAGE_SIZE, offset: 0, include_count: 1 }
-  const firstPage = await api.getTasks(params)
-  if (!firstPage || !Array.isArray(firstPage.results)) {
-    throw new Error('The task service did not return paginated results. Refresh and try again.')
-  }
-
-  const count = Number(firstPage.count) || 0
-  const offsets = []
-  for (let offset = TASK_PAGE_SIZE; offset < count; offset += TASK_PAGE_SIZE) {
-    offsets.push(offset)
-  }
-  const remainingPages = []
-  for (let index = 0; index < offsets.length; index += TASK_PAGE_CONCURRENCY) {
-    const pageBatch = offsets.slice(index, index + TASK_PAGE_CONCURRENCY)
-    const pages = await Promise.all(pageBatch.map(offset =>
-      api.getTasks({ limit: TASK_PAGE_SIZE, offset })
-    ))
-    if (pages.some(page => !Array.isArray(page))) {
-      throw new Error('The task service returned an unexpected page format. Please retry.')
-    }
-    remainingPages.push(...pages)
-  }
-  const allTasks = [firstPage.results, ...remainingPages].flat()
-  if (allTasks.length < count) {
-    throw new Error(`Loaded ${allTasks.length} of ${count} tasks. Please retry.`)
-  }
-  return allTasks
-}
 
 export default function Tasks() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -76,6 +47,15 @@ export default function Tasks() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const [allTasksLoaded, setAllTasksLoaded] = useState(false)
+  const [totalTaskCount, setTotalTaskCount] = useState(0)
+  const [nextTaskOffset, setNextTaskOffset] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [visibleTaskCounts, setVisibleTaskCounts] = useState({
+    pending: INITIAL_VISIBLE_TASKS,
+    in_progress: INITIAL_VISIBLE_TASKS,
+    completed: INITIAL_VISIBLE_TASKS,
+  })
   const [expanded, setExpanded] = useState(null)
   const [taskDescriptions, setTaskDescriptions] = useState({})
   const [descriptionLoading, setDescriptionLoading] = useState({})
@@ -119,23 +99,56 @@ export default function Tasks() {
 
   useEffect(() => {
     let cancelled = false
-    const load = async () => {
-      setLoading(true)
-      setLoadError('')
-      try {
-        const [tasksData, emps] = await Promise.all([loadAllTasks(), api.getEmployees()])
+    setLoading(tasks.length === 0)
+    setLoadError('')
+    setAllTasksLoaded(false)
+    setTotalTaskCount(0)
+    setNextTaskOffset(0)
+    api.getTasks({ limit: TASK_PAGE_SIZE, offset: 0, include_count: 1 })
+      .then(firstPage => {
+        if (!firstPage || !Array.isArray(firstPage.results)) {
+          throw new Error('The task service did not return a task page. Please retry.')
+        }
         if (cancelled) return
-        setTasks(tasksData.filter(isBoardTask))
-        setEmployees(emps)
-      } catch (error) {
-        if (!cancelled) setLoadError(error.message || 'Could not load tasks.')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    load()
+        const total = Number(firstPage.count) || 0
+        setTasks(firstPage.results.filter(isBoardTask))
+        setTotalTaskCount(total)
+        setNextTaskOffset(firstPage.results.length)
+        setAllTasksLoaded(firstPage.results.length >= total)
+        setLoading(false)
+      })
+      .catch(error => {
+        if (!cancelled) {
+          setLoadError(error.message || 'Could not load tasks.')
+          setLoading(false)
+        }
+      })
+    api.getEmployees()
+      .then(emps => { if (!cancelled) setEmployees(emps) })
+      .catch(error => console.error('Could not load employees:', error))
     return () => { cancelled = true }
-  }, [loadAttempt])
+  }, [loadAttempt]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadNextTaskPage = async () => {
+    if (loadingMore || allTasksLoaded) return
+    setLoadingMore(true)
+    setLoadError('')
+    try {
+      const page = await api.getTasks({ limit: TASK_PAGE_SIZE, offset: nextTaskOffset })
+      if (!Array.isArray(page)) throw new Error('The task service returned an unexpected page format.')
+      setTasks(previous => {
+        const existingIds = new Set(previous.map(task => task.id))
+        return [...previous, ...page.filter(task => isBoardTask(task) && !existingIds.has(task.id))]
+      })
+      const newOffset = nextTaskOffset + page.length
+      setNextTaskOffset(newOffset)
+      setAllTasksLoaded(page.length < TASK_PAGE_SIZE || newOffset >= totalTaskCount)
+    } catch (error) {
+      setLoadError(error.message || 'Could not load more tasks.')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const meetingOptions = useMemo(() => {
     const map = new Map()
@@ -291,7 +304,7 @@ export default function Tasks() {
   const filterArrowCls = "absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-secondary)] pointer-events-none"
   const filterInputCls = "text-xs pl-9 pr-2 py-2 rounded-lg border border-[var(--color-card-border)] bg-[var(--color-badge-bg)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)] transition-all w-[135px]"
 
-  if (loading) {
+  if (loading && tasks.length === 0) {
     return (
       <div className="animate-fade-in space-y-6">
         <div className="h-16 bg-[var(--color-badge-bg)] rounded-2xl animate-pulse" />
@@ -325,7 +338,11 @@ export default function Tasks() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[var(--color-text-primary)]">Tasks</h1>
-          <p className="text-sm text-[var(--color-text-secondary)] mt-1">{nonStatusFiltered.length} {nonStatusFiltered.length === 1 ? 'task' : 'tasks'} found</p>
+          <p className="text-sm text-[var(--color-text-secondary)] mt-1">
+            {!allTasksLoaded && totalTaskCount > 0
+              ? `${tasks.length} of ${totalTaskCount.toLocaleString()} tasks loaded`
+              : `${nonStatusFiltered.length} ${nonStatusFiltered.length === 1 ? 'task' : 'tasks'} found`}
+          </p>
         </div>          <div className="flex items-center gap-2">
             <button
               onClick={() => setShowSendActionItems(true)}
@@ -349,6 +366,31 @@ export default function Tasks() {
       </div>
 
       {/* ── Filter Bar ── */}
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-primary-500)]/40 bg-[var(--color-card-bg)] px-4 py-3 text-sm text-[var(--color-text-secondary)]">
+          <span>{loadError} Loaded tasks are still available below.</span>
+          <button onClick={() => setLoadAttempt(attempt => attempt + 1)} className="rounded-lg bg-[var(--color-primary-600)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--color-primary-700)]">Retry loading</button>
+        </div>
+      )}
+      {!allTasksLoaded && totalTaskCount > tasks.length && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-card-border)] bg-[var(--color-card-bg)] px-4 py-3">
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            {totalTaskCount - tasks.length} more tasks are available. Load them in small pages to keep the board responsive.
+          </p>
+          <button
+            onClick={loadNextTaskPage}
+            disabled={loadingMore}
+            className="rounded-lg bg-[var(--color-primary-600)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--color-primary-700)] disabled:cursor-wait disabled:opacity-60"
+          >
+            {loadingMore ? 'Loading tasks…' : `Load next ${Math.min(TASK_PAGE_SIZE, totalTaskCount - tasks.length)} tasks`}
+          </button>
+        </div>
+      )}
+      {hasActiveFilters && !allTasksLoaded && (
+        <p className="text-xs text-[var(--color-text-muted)]">
+          Filters currently search the {tasks.length} loaded tasks. Load more to include older tasks.
+        </p>
+      )}
       <div className="bg-[var(--color-card-bg)] border border-[var(--color-card-border)] rounded-2xl p-3 sm:p-4 shadow-sm">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
@@ -465,6 +507,8 @@ export default function Tasks() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[450px]">
           {statuses.map(statusKey => {
             const columnTasks = tasksByStatus[statusKey] || []
+            const visibleCount = visibleTaskCounts[statusKey] || INITIAL_VISIBLE_TASKS
+            const visibleColumnTasks = columnTasks.slice(0, visibleCount)
             const config = statusConfig[statusKey]
             return (
               <div
@@ -491,7 +535,7 @@ export default function Tasks() {
                       <p className="text-xs text-[var(--color-text-muted)] mt-0.5">Drop tasks here</p>
                     </div>
                   ) : (
-                    columnTasks.map(t => {
+                    visibleColumnTasks.map(t => {
                       const isExpanded = expanded === t.id
                       const priority = priorityConfig[t.priority] || priorityConfig.medium
                       return (
@@ -625,6 +669,17 @@ export default function Tasks() {
                       )
                     })
                   )}
+                  {columnTasks.length > visibleColumnTasks.length && (
+                    <button
+                      onClick={() => setVisibleTaskCounts(previous => ({
+                        ...previous,
+                        [statusKey]: (previous[statusKey] || INITIAL_VISIBLE_TASKS) + VISIBLE_TASKS_STEP,
+                      }))}
+                      className="w-full rounded-lg border border-[var(--color-card-border)] bg-[var(--color-card-bg)] px-3 py-2 text-xs font-semibold text-[var(--color-text-secondary)] hover:border-[var(--color-primary-500)] hover:text-[var(--color-primary-500)] transition-colors"
+                    >
+                      Show {Math.min(VISIBLE_TASKS_STEP, columnTasks.length - visibleColumnTasks.length)} more ({columnTasks.length - visibleColumnTasks.length} remaining)
+                    </button>
+                  )}
                 </div>
               </div>
             )
@@ -637,9 +692,7 @@ export default function Tasks() {
           onClose={() => setShowCreate(false)}
           onCreated={() => {
             setShowCreate(false)
-            loadAllTasks()
-              .then(data => setTasks(data.filter(isBoardTask)))
-              .catch(error => setLoadError(error.message || 'Could not reload tasks.'))
+            setLoadAttempt(attempt => attempt + 1)
           }}
         />
       )}
