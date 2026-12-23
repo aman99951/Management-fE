@@ -93,3 +93,21 @@ body {
 
 select { color-scheme: light; }
 option { color: #e5e5e5; background: #1e1e22; }
+
+input[type="date"] {
+  color-scheme: dark;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  width: 18px;
+  height: 18px;
+  padding: 1px;
+  opacity: 1;
+  cursor: pointer;
+  border-radius: 4px;
+  filter: invert(67%) sepia(69%) saturate(558%) hue-rotate(5deg) brightness(93%) contrast(88%);
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  filter: invert(76%) sepia(53%) saturate(610%) hue-rotate(4deg) brightness(102%) contrast(91%);
+}
