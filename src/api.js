@@ -58,7 +58,11 @@ export const api = {
   deleteFathomWebhook: (webhookId, apiKey) =>
     request('/api/fathom/webhook/register/', { method: 'DELETE', body: JSON.stringify({ webhook_id: webhookId, api_key: apiKey }) }),
 
-  getTasks: () => request('/api/tasks/'),
+  getTasks: (params) => {
+    const query = params ? `?${new URLSearchParams(params).toString()}` : ''
+    return request(`/api/tasks/${query}`)
+  },
+  getTask: (id) => request(`/api/tasks/${id}/`),
   updateTaskStatus: (id, status) =>
     request(`/api/tasks/${id}/status/`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   updateTask: (id, data) =>

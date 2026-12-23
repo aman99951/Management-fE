@@ -32,6 +32,40 @@ const statusConfig = {
 }
 
 const statuses = ['pending', 'in_progress', 'completed']
+const TASK_PAGE_SIZE = 200
+const TASK_PAGE_CONCURRENCY = 2
+
+const isBoardTask = task => task.source === 'ai' || task.source === 'manual' || task.source === 'fathom'
+
+async function loadAllTasks() {
+  const params = { limit: TASK_PAGE_SIZE, offset: 0, include_count: 1 }
+  const firstPage = await api.getTasks(params)
+  if (!firstPage || !Array.isArray(firstPage.results)) {
+    throw new Error('The task service did not return paginated results. Refresh and try again.')
+  }
+
+  const count = Number(firstPage.count) || 0
+  const offsets = []
+  for (let offset = TASK_PAGE_SIZE; offset < count; offset += TASK_PAGE_SIZE) {
+    offsets.push(offset)
+  }
+  const remainingPages = []
+  for (let index = 0; index < offsets.length; index += TASK_PAGE_CONCURRENCY) {
+    const pageBatch = offsets.slice(index, index + TASK_PAGE_CONCURRENCY)
+    const pages = await Promise.all(pageBatch.map(offset =>
+      api.getTasks({ limit: TASK_PAGE_SIZE, offset })
+    ))
+    if (pages.some(page => !Array.isArray(page))) {
+      throw new Error('The task service returned an unexpected page format. Please retry.')
+    }
+    remainingPages.push(...pages)
+  }
+  const allTasks = [firstPage.results, ...remainingPages].flat()
+  if (allTasks.length < count) {
+    throw new Error(`Loaded ${allTasks.length} of ${count} tasks. Please retry.`)
+  }
+  return allTasks
+}
 
 export default function Tasks() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -40,7 +74,11 @@ export default function Tasks() {
   const [tasks, setTasks] = useState([])
   const [employees, setEmployees] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [expanded, setExpanded] = useState(null)
+  const [taskDescriptions, setTaskDescriptions] = useState({})
+  const [descriptionLoading, setDescriptionLoading] = useState({})
   const [showCreate, setShowCreate] = useState(false)
   const [commentText, setCommentText] = useState({})
   const [commentExpanded, setCommentExpanded] = useState({})
@@ -80,16 +118,24 @@ export default function Tasks() {
   const [dateTo, setDateTo] = useState('')
 
   useEffect(() => {
-    Promise.all([
-      api.getTasks(),
-      api.getEmployees(),
-    ]).then(([tasksData, emps]) => {
-      const filtered = tasksData.filter(t => t.source === 'ai' || t.source === 'manual' || t.source === 'fathom')
-      setTasks(filtered)
-      setEmployees(emps)
-      setLoading(false)
-    })
-  }, [])
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const [tasksData, emps] = await Promise.all([loadAllTasks(), api.getEmployees()])
+        if (cancelled) return
+        setTasks(tasksData.filter(isBoardTask))
+        setEmployees(emps)
+      } catch (error) {
+        if (!cancelled) setLoadError(error.message || 'Could not load tasks.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    load()
+    return () => { cancelled = true }
+  }, [loadAttempt])
 
   const meetingOptions = useMemo(() => {
     const map = new Map()
@@ -170,7 +216,34 @@ export default function Tasks() {
     setTasks(prev => prev.map(t => t.id === id ? { ...t, status } : t))
   }
 
-  const toggleExpand = (id) => setExpanded(expanded === id ? null : id)
+  const toggleExpand = async (task) => {
+    if (expanded === task.id) {
+      setExpanded(null)
+      return
+    }
+    setExpanded(task.id)
+    if (!task.has_description || Object.prototype.hasOwnProperty.call(taskDescriptions, task.id) || descriptionLoading[task.id]) return
+
+    setDescriptionLoading(previous => ({ ...previous, [task.id]: true }))
+    try {
+      const detail = await api.getTask(task.id)
+      setTaskDescriptions(previous => ({ ...previous, [task.id]: detail.description || '' }))
+    } catch (error) {
+      setTaskDescriptions(previous => ({ ...previous, [task.id]: `Could not load description: ${error.message}` }))
+    } finally {
+      setDescriptionLoading(previous => ({ ...previous, [task.id]: false }))
+    }
+  }
+
+  const openTaskDetails = async (task) => {
+    setSelectedTask(task)
+    try {
+      const detail = await api.getTask(task.id)
+      setSelectedTask(current => current?.id === task.id ? { ...current, ...detail } : current)
+    } catch (error) {
+      console.error('Could not load task details:', error)
+    }
+  }
 
   const reassignTask = async (id, employeeId) => {
     try {
@@ -213,10 +286,10 @@ export default function Tasks() {
     }
   }
 
-  const selectFilterCls = "text-xs pl-8 pr-6 py-1.5 rounded-lg border border-[var(--color-card-border)] bg-[var(--color-badge-bg)] text-[var(--color-text-primary)] cursor-pointer appearance-none hover:border-[var(--color-primary-300)] transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-300)] min-w-[130px]"
-  const filterIconCls = "absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-muted)] pointer-events-none"
-  const filterArrowCls = "absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-[var(--color-text-muted)] pointer-events-none"
-  const filterInputCls = "text-xs pl-8 pr-2 py-1.5 rounded-lg border border-[var(--color-card-border)] bg-[var(--color-badge-bg)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-300)] transition-all w-[135px]"
+  const selectFilterCls = "text-xs pl-9 pr-8 py-2 rounded-lg border border-[var(--color-card-border)] bg-[var(--color-badge-bg)] text-[var(--color-text-primary)] cursor-pointer appearance-none hover:border-[var(--color-primary-400)] transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)] min-w-[130px]"
+  const filterIconCls = "absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-primary-500)] pointer-events-none drop-shadow-sm"
+  const filterArrowCls = "absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-secondary)] pointer-events-none"
+  const filterInputCls = "text-xs pl-9 pr-2 py-2 rounded-lg border border-[var(--color-card-border)] bg-[var(--color-badge-bg)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)] transition-all w-[135px]"
 
   if (loading) {
     return (
@@ -226,6 +299,21 @@ export default function Tasks() {
         <div className="grid grid-cols-3 gap-4">
           {[1,2,3].map(i => <div key={i} className="h-64 bg-[var(--color-badge-bg)] rounded-2xl animate-pulse" />)}
         </div>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="rounded-2xl border border-[var(--color-card-border)] bg-[var(--color-card-bg)] p-8 text-center">
+        <p className="text-base font-semibold text-[var(--color-text-primary)]">Tasks could not be loaded</p>
+        <p role="alert" className="mt-2 text-sm text-[var(--color-text-secondary)]">{loadError}</p>
+        <button
+          onClick={() => setLoadAttempt(attempt => attempt + 1)}
+          className="mt-5 rounded-lg bg-[var(--color-primary-600)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--color-primary-700)]"
+        >
+          Retry
+        </button>
       </div>
     )
   }
@@ -264,7 +352,7 @@ export default function Tasks() {
       <div className="bg-[var(--color-card-bg)] border border-[var(--color-card-border)] rounded-2xl p-3 sm:p-4 shadow-sm">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
-            <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-primary-500)] pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.25}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             <input
@@ -411,6 +499,7 @@ export default function Tasks() {
                           key={t.id}
                           draggable
                           onDragStart={() => handleDragStart(t.id)}
+                          style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
                           className="bg-[var(--color-badge-bg)] border border-[var(--color-card-border)] rounded-xl overflow-hidden shadow-sm hover:shadow-md hover:border-[var(--color-text-muted)]/40 transition-all duration-200 cursor-grab active:cursor-grabbing"
                         >
                           <div className={`h-0.5 w-full ${t.status === 'completed' ? 'bg-[var(--color-primary-500)]' : t.status === 'in_progress' ? 'bg-blue-400' : 'bg-amber-400'}`} />
@@ -427,7 +516,7 @@ export default function Tasks() {
                               >
                                 {t.status === 'completed' && <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
                               </button>
-                              <div className="flex-1 min-w-0">                                  <button onClick={() => setSelectedTask(t)} className="text-left w-full">
+                                <div className="flex-1 min-w-0">                                  <button onClick={() => openTaskDetails(t)} className="text-left w-full">
                                   <p className={`text-sm font-semibold text-[var(--color-text-primary)] leading-snug hover:text-[var(--color-primary-500)] transition-colors ${t.status === 'completed' ? 'line-through opacity-50' : ''}`}>
                                     <span className="text-[var(--color-text-muted)] font-mono text-xs mr-1.5">#{t.id}</span>
                                     {t.title}
@@ -449,15 +538,15 @@ export default function Tasks() {
                               </div>
                             </div>
 
-                            {t.description && (
+                            {t.has_description && (
                               <div className="mt-2.5">
-                                <button onClick={() => toggleExpand(t.id)} className="inline-flex items-center gap-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-primary-500)] transition-colors font-medium">
+                                <button onClick={() => toggleExpand(t)} className="inline-flex items-center gap-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-primary-500)] transition-colors font-medium">
                                   <svg className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" /></svg>
                                   {isExpanded ? 'Hide details' : 'View details'}
                                 </button>
                                 {isExpanded && (
                                   <div className="mt-2 p-3 bg-[var(--color-card-bg)] rounded-lg border border-[var(--color-card-border)]">
-                                    <p className="text-xs text-[var(--color-text-secondary)] whitespace-pre-wrap font-sans leading-relaxed">{t.description}</p>
+                                    <p className="text-xs text-[var(--color-text-secondary)] whitespace-pre-wrap font-sans leading-relaxed">{descriptionLoading[t.id] ? 'Loading details…' : taskDescriptions[t.id]}</p>
                                   </div>
                                 )}
                               </div>
@@ -548,9 +637,9 @@ export default function Tasks() {
           onClose={() => setShowCreate(false)}
           onCreated={() => {
             setShowCreate(false)
-            api.getTasks().then(data => {
-              setTasks(data.filter(t => t.source === 'ai' || t.source === 'manual' || t.source === 'fathom'))
-            })
+            loadAllTasks()
+              .then(data => setTasks(data.filter(isBoardTask)))
+              .catch(error => setLoadError(error.message || 'Could not reload tasks.'))
           }}
         />
       )}
